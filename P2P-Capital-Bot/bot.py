@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html import escape
 from pathlib import Path
+from urllib.parse import quote
 
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F
@@ -21,12 +22,15 @@ from aiogram.types import (
     ReplyKeyboardMarkup, KeyboardButton, FSInputFile
 )
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
-ADMIN_IDS = {9216132946}
+BOT_USERNAME = ""
+ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "9216132946").replace(";", ",").split(",") if x.strip().isdigit()}
+REQUIRED_CHANNEL = "@shop_p2p_capital"
 DB_PATH = Path("data/p2p_capital.db")
 REVIEWS_URL = "https://t.me/reviews_p2p_capital"
 SUPPORT_USERNAME = "Dimonch1x"
 MENU_IMAGE = Path(__file__).parent / "assets" / "menu_banner.png"
 PREMIUM_EMOJI_IDS = {
+    "☑️": "5469724495944131871",
     "⭐": "5438496463044752972",
     "💎": "5427168083074628963",
     "💱": "5402186569006210455",
@@ -99,7 +103,8 @@ LANGS = {
         "reviews_text": "⭐ Открыть канал отзывов:",
         "language_saved": "✅ Язык сохранён.",
         "demo_notice": "⚠️ <b>Важно:</b> бот принимает заявки и передаёт их оператору. Он не принимает платежи и не выполняет переводы.",
-        "admin_home": "🔐 <b>P2P CAPITAL · ADMIN</b>\n\nВыберите действие:",
+"profile": "👤 Профиль", "edit_nick": "✏️ Изменить ник", "enter_nick": "Введите новый ник (до 24 символов):", "nick_saved": "✅ Ник обновлён.", "subscription_required": "🔒 Подпишитесь на @shop_p2p_capital и нажмите «Проверить подписку».", "maintenance": "🛠 Бот временно на технических работах. Попробуйте позже.",
+                "admin_home": "🔐 <b>P2P CAPITAL · ADMIN</b>\n\nВыберите действие:",
         "admin_new": "🆕 <b>НОВАЯ ЗАЯВКА #{id}</b>",
         "admin_ticket": "🎧 <b>НОВОЕ ОБРАЩЕНИЕ #{id}</b>",
         "admin_reply_usage": "Ответить клиенту: <code>/reply USER_ID текст сообщения</code>\n\nID клиента и username указаны в уведомлении.",
@@ -144,7 +149,8 @@ LANGS = {
         "reviews_text": "⭐ Відкрити канал відгуків:",
         "language_saved": "✅ Мову збережено.",
         "demo_notice": "⚠️ <b>Важливо:</b> бот приймає заявки та передає їх оператору. Він не приймає платежі й не виконує перекази.",
-        "admin_home": "🔐 <b>P2P CAPITAL · ADMIN</b>\n\nОберіть дію:",
+"profile": "👤 Профіль", "edit_nick": "✏️ Змінити нік", "enter_nick": "Введіть новий нік (до 24 символів):", "nick_saved": "✅ Нік оновлено.", "subscription_required": "🔒 Підпишіться на @shop_p2p_capital і натисніть «Перевірити підписку».", "maintenance": "🛠 Бот тимчасово на технічних роботах. Спробуйте пізніше.",
+                "admin_home": "🔐 <b>P2P CAPITAL · ADMIN</b>\n\nОберіть дію:",
         "admin_new": "🆕 <b>НОВА ЗАЯВКА #{id}</b>",
         "admin_ticket": "🎧 <b>НОВЕ ЗВЕРНЕННЯ #{id}</b>",
         "admin_reply_usage": "Відповісти клієнту: <code>/reply USER_ID текст повідомлення</code>\n\nID клієнта та username вказані в сповіщенні.",
@@ -189,7 +195,8 @@ LANGS = {
         "reviews_text": "⭐ Open the reviews channel:",
         "language_saved": "✅ Language saved.",
         "demo_notice": "⚠️ <b>Important:</b> this bot collects requests and forwards them to an operator. It does not accept payments or execute transfers.",
-        "admin_home": "🔐 <b>P2P CAPITAL · ADMIN</b>\n\nChoose an action:",
+"profile": "👤 Profile", "edit_nick": "✏️ Change nickname", "enter_nick": "Enter a new nickname (up to 24 characters):", "nick_saved": "✅ Nickname updated.", "subscription_required": "🔒 Subscribe to @shop_p2p_capital and tap “Check subscription”.", "maintenance": "🛠 The bot is temporarily under maintenance. Please try again later.",
+                "admin_home": "🔐 <b>P2P CAPITAL · ADMIN</b>\n\nChoose an action:",
         "admin_new": "🆕 <b>NEW REQUEST #{id}</b>",
         "admin_ticket": "🎧 <b>NEW SUPPORT MESSAGE #{id}</b>",
         "admin_reply_usage": "Reply to a client: <code>/reply USER_ID message text</code>\n\nThe user ID and username are shown in the notification.",
@@ -238,9 +245,10 @@ def init_db():
     with connect() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users(
-            telegram_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT,
-            language TEXT NOT NULL DEFAULT 'ru', created_at TEXT NOT NULL
+            telegram_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, nick TEXT,
+            premium_badge INTEGER NOT NULL DEFAULT 0, language TEXT NOT NULL DEFAULT 'ru', created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS bot_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS rates(
             asset TEXT PRIMARY KEY, buy_rate TEXT NOT NULL, sell_rate TEXT NOT NULL, updated_at TEXT NOT NULL
         );
@@ -263,13 +271,12 @@ def init_db():
             max_uah TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS user_turnover(
-            telegram_id INTEGER NOT NULL,
-            asset TEXT NOT NULL,
-            amount TEXT NOT NULL DEFAULT '0',
-            PRIMARY KEY(telegram_id, asset)
-        );
         """)
+        c.execute("INSERT OR IGNORE INTO bot_settings VALUES('maintenance','0')")
+        # Safe migration for databases created by previous bot versions.
+        cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
+        if "nick" not in cols: c.execute("ALTER TABLE users ADD COLUMN nick TEXT")
+        if "premium_badge" not in cols: c.execute("ALTER TABLE users ADD COLUMN premium_badge INTEGER NOT NULL DEFAULT 0")
         c.execute("INSERT OR IGNORE INTO order_limits VALUES('BUY','10000',?)", (now(),))
         c.execute("INSERT OR IGNORE INTO order_limits VALUES('SELL','10000',?)", (now(),))
         for asset, buy, sell in [("USDT","45","43"),("GRAM","66","61")]:
@@ -309,6 +316,118 @@ def user_profile(uid, username, first_name):
     first = escape(first_name or "без имени")
     return f"<a href=\"tg://user?id={uid}\">{first}</a> · {name}\n<code>{uid}</code>"
 
+def order_status_label(status: str) -> str:
+    return {
+        "NEW": "🕒 Ожидает рассмотрения",
+        "ACCEPTED": "🟢 Принята · в процессе",
+        "PROCESSING": "🟢 В процессе",
+        "COMPLETED": "✅ Выполнена",
+        "REJECTED": "❌ Отклонена",
+        "CANCELLED": "✖️ Отменена",
+    }.get(status, status)
+
+
+def get_order(order_id: str):
+    with connect() as c:
+        return c.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+
+
+def complete_order(order_id: str):
+    """Finalize once; update stock and status atomically."""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        order = c.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+        if not order:
+            return None, "NOT_FOUND"
+        if order["status"] not in {"ACCEPTED", "PROCESSING"}:
+            return order, "BAD_STATUS"
+        amount = Decimal(order["amount"])
+        inv = c.execute("SELECT * FROM inventory WHERE asset=?", (order["asset"],)).fetchone()
+        current = Decimal(inv["quantity"]) if inv else Decimal("0")
+        # BUY removes crypto from shop stock; SELL adds crypto to shop stock.
+        updated = current - amount if order["direction"] == "BUY" else current + amount
+        if updated < 0:
+            return order, "NOT_ENOUGH_STOCK"
+        c.execute(
+            "UPDATE inventory SET quantity=?, enabled=?, updated_at=? WHERE asset=?",
+            (str(updated), int(updated > 0), now(), order["asset"])
+        )
+        c.execute(
+            "UPDATE orders SET status='COMPLETED' WHERE id=? AND status IN ('ACCEPTED','PROCESSING')",
+            (order_id,)
+        )
+        return order, "OK"
+
+
+def user_order_card(order):
+    direction = "Покупка" if order["direction"] == "BUY" else "Продажа"
+    return (
+        f"📋 <b>ЗАЯВКА #{escape(order['id'])}</b>\\n\\n"
+        f"Направление: <b>{direction}</b>\\n"
+        f"Актив: <b>{escape(order['asset'])}</b>\\n"
+        f"Количество: <b>{fmt_num(order['amount'])} {escape(order['asset'])}</b>\\n"
+        f"Сумма: <b>{fmt_num(order['total_uah'])} UAH</b>\\n"
+        f"Статус: <b>{order_status_label(order['status'])}</b>"
+    )
+
+
+def setting(key: str, default="0"):
+    with connect() as c:
+        row = c.execute("SELECT value FROM bot_settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+def set_setting(key: str, value: str):
+    with connect() as c:
+        c.execute("INSERT INTO bot_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key,value))
+
+async def is_subscribed(bot: Bot, uid: int) -> bool:
+    try:
+        member = await bot.get_chat_member(REQUIRED_CHANNEL, uid)
+        return member.status in {"member", "administrator", "creator"}
+    except Exception:
+        log.exception("Subscription check failed; ensure bot is admin/member of %s", REQUIRED_CHANNEL)
+        return False
+
+def subscription_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📢 Подписаться", url="https://t.me/shop_p2p_capital")],[InlineKeyboardButton(text="✅ Проверить подписку", callback_data="sub:check")]])
+
+def bot_profile_url(uid: int) -> str:
+    if not BOT_USERNAME:
+        return "https://t.me/"
+    return f"https://t.me/{BOT_USERNAME}?start=profile_{uid}"
+
+
+def share_profile_url(uid: int) -> str:
+    """Open Telegram's share chooser with the bot's internal profile deep link."""
+    profile_url = bot_profile_url(uid)
+    share_text = "Мой профиль в P2P CAPITAL ⭐"
+    return (
+        "https://t.me/share/url?url=" + quote(profile_url, safe="")
+        + "&text=" + quote(share_text, safe="")
+    )
+
+async def profile_text(uid: int):
+    with connect() as c:
+        u=c.execute("SELECT * FROM users WHERE telegram_id=?",(uid,)).fetchone()
+        bought = {asset: c.execute(
+            "SELECT COALESCE(SUM(CAST(amount AS REAL)),0) FROM orders "
+            "WHERE telegram_id=? AND direction='BUY' AND asset=? AND status='COMPLETED'",
+            (uid, asset)).fetchone()[0] for asset in ("USDT", "GRAM")}
+        sold = {asset: c.execute(
+            "SELECT COALESCE(SUM(CAST(amount AS REAL)),0) FROM orders "
+            "WHERE telegram_id=? AND direction='SELL' AND asset=? AND status='COMPLETED'",
+            (uid, asset)).fetchone()[0] for asset in ("USDT", "GRAM")}
+    display=escape(u["nick"] or u["first_name"] or "Без имени")
+    badge=" ☑️" if u["premium_badge"] else ""
+    joined=(u["created_at"] or "")[:10]
+    return (
+        f"👤 <b>ПРОФИЛЬ</b>{badge}\n\nИмя: <b>{display}</b>{badge}\n"
+        f"ID: <code>{uid}</code>\nВ боте с: <b>{joined}</b>\n\n"
+        f"🟢 Куплено: <b>{fmt_num(bought['USDT'])} USDT</b> · <b>{fmt_num(bought['GRAM'])} GRAM</b>\n"
+        f"🔵 Продано: <b>{fmt_num(sold['USDT'])} USDT</b> · <b>{fmt_num(sold['GRAM'])} GRAM</b>"
+    )
+
+
 def main_kb(uid):
     L = LANGS[lang(uid)]
     # Telegram inline-button labels accept regular Unicode emoji, but not
@@ -321,9 +440,9 @@ def main_kb(uid):
          (f"📋 {L['my_orders'].split(' ', 1)[-1]}", "menu:my_orders")],
         [(f"🎧 {L['support'].split(' ', 1)[-1]}", "menu:support"),
          (f"💬 {L['reviews'].split(' ', 1)[-1]}", "menu:reviews")],
+        [(f"👤 {L['profile']}", "menu:profile")],
         [(f"⚙️ {L['settings'].split(' ', 1)[-1]}", "menu:settings"),
          (f"🌐 {L['language'].split(' ', 1)[-1]}", "menu:language")],
-        [("👤 Профиль", "menu:profile")],
     ]
     if uid in ADMIN_IDS:
         rows.append([(L["admin"], "menu:admin")])
@@ -340,6 +459,8 @@ class Flow(StatesGroup):
     direction = State()
     asset = State()
     amount = State()
+    nick = State()
+    admin_badge = State()
     confirm = State()
     support = State()
     rate = State()
@@ -359,6 +480,24 @@ async def start(m: Message, state: FSMContext):
         await m.delete()
     except Exception:
         pass
+    payload = (m.text or "").split(maxsplit=1)
+    if len(payload) > 1 and payload[1].startswith("profile_"):
+        target_raw = payload[1][8:]
+        if target_raw.isdigit():
+            target_id = int(target_raw)
+            with connect() as c:
+                exists = c.execute("SELECT 1 FROM users WHERE telegram_id=?", (target_id,)).fetchone()
+            if exists:
+                if not await is_subscribed(m.bot, m.from_user.id):
+                    await m.answer(t(m.from_user.id, "subscription_required"), reply_markup=subscription_keyboard()); return
+                if m.from_user.id not in ADMIN_IDS and setting("maintenance") == "1":
+                    await m.answer(t(m.from_user.id, "maintenance")); return
+                await m.answer(premium_text(await profile_text(target_id)), reply_markup=ikb([[ ("👤 Мой профиль", "menu:profile") ],[("🏠 В меню", "menu:home")]]))
+                return
+    if not await is_subscribed(m.bot, m.from_user.id):
+        await m.answer(t(m.from_user.id,"subscription_required"), reply_markup=subscription_keyboard()); return
+    if m.from_user.id not in ADMIN_IDS and setting("maintenance") == "1":
+        await m.answer(t(m.from_user.id, "maintenance")); return
     await show_main_menu(m, m.from_user.id)
 
 async def choose_language(cq: CallbackQuery):
@@ -376,6 +515,28 @@ async def notify_admins(bot: Bot, text: str, reply_markup=None):
         except Exception:
             log.exception("Cannot notify admin %s", admin_id)
 
+async def broadcast_maintenance(bot: Bot, enabled: bool):
+    """Send a maintenance-start/end notice to all registered users."""
+    with connect() as c:
+        ids = [row[0] for row in c.execute("SELECT telegram_id FROM users").fetchall()]
+    texts = {
+        True: {
+            "ru": "🛠 <b>P2P CAPITAL временно на технических работах.</b>\n\nСервис скоро снова будет доступен.",
+            "uk": "🛠 <b>P2P CAPITAL тимчасово на технічних роботах.</b>\n\nСервіс скоро знову буде доступний.",
+            "en": "🛠 <b>P2P CAPITAL is temporarily under maintenance.</b>\n\nThe service will be available again soon.",
+        },
+        False: {
+            "ru": "✅ <b>Технические работы завершены!</b>\n\nP2P CAPITAL снова работает.",
+            "uk": "✅ <b>Технічні роботи завершено!</b>\n\nP2P CAPITAL знову працює.",
+            "en": "✅ <b>Maintenance is complete!</b>\n\nP2P CAPITAL is back online.",
+        },
+    }
+    for user_id in ids:
+        try:
+            await bot.send_message(user_id, texts[enabled].get(lang(user_id), texts[enabled]["ru"]))
+        except Exception:
+            log.info("Maintenance notice could not be delivered to %s", user_id)
+
 async def handle_text(m: Message, state: FSMContext):
     uid = m.from_user.id
     txt = (m.text or "").strip()
@@ -386,6 +547,12 @@ async def handle_text(m: Message, state: FSMContext):
         await m.delete()
     except Exception:
         pass
+
+    if uid not in ADMIN_IDS:
+        if not await is_subscribed(m.bot, uid):
+            await m.answer(t(uid,"subscription_required"), reply_markup=subscription_keyboard()); return
+        if setting("maintenance") == "1":
+            await m.answer(t(uid,"maintenance")); return
 
     if txt in {L["language"], L["settings"]}:
         await m.answer(t(uid,"choose_lang"), reply_markup=ikb([[("🇺🇦 Українська","lang:uk"),("🇷🇺 Русский","lang:ru"),("🇬🇧 English","lang:en")]])); return
@@ -420,14 +587,17 @@ async def handle_text(m: Message, state: FSMContext):
         if not rows:
             await m.answer(t(uid, "no_orders"))
             return
-        body = "📋 <b>ВАШИ ЗАЯВКИ</b>\n\nВыберите заявку, чтобы посмотреть подробности."
+        body = "📋 <b>ВАШИ ЗАЯВКИ</b>\n\nВыберите заявку, чтобы посмотреть подробности и статус."
         order_buttons = [
-            [(f"📄 #{r['id']} · {r['asset']} · {r['status']}", f"userorder:{r['id']}")]
+            [(f"#{r['id']} · {r['direction']} · {r['amount']} {r['asset']}", f"userorder:{r['id']}")]
             for r in rows
         ]
         order_buttons.append([("⬅️ В меню", "menu:home")])
         await m.answer(body, reply_markup=ikb(order_buttons))
         return
+
+    if txt == L.get("profile", "👤 Профиль"):
+        await m.answer(await profile_text(uid), reply_markup=ikb([[ (L.get("edit_nick","✏️ Изменить ник"),"profile:nick") ],[("⬅️ В меню","menu:home")]])); return
 
     if txt == L["support"]:
         await state.set_state(Flow.support)
@@ -442,7 +612,9 @@ async def handle_text(m: Message, state: FSMContext):
         await m.answer(premium_text(t(uid,"admin_home")), reply_markup=ikb([
             [(L["admin_orders"],"adm:orders")],
             [(L["admin_rates"],"adm:rates"),(L["admin_stock"],"adm:stock")],
-            [(L["admin_limits"],"adm:limits")]
+            [(L["admin_limits"],"adm:limits")],
+            [("🛠 Тех работы: ВКЛ/ВЫКЛ","adm:maintenance")],
+            [("☑️ Выдать/снять галочку","adm:badge")]
         ])); return
 
     if is_state(current, Flow.amount):
@@ -458,7 +630,12 @@ async def handle_text(m: Message, state: FSMContext):
         with connect() as c:
             rate_row = c.execute("SELECT * FROM rates WHERE asset=?", (asset,)).fetchone()
             inv = c.execute("SELECT * FROM inventory WHERE asset=?", (asset,)).fetchone()
-
+        rate = Decimal(rate_row["buy_rate"] if direction == "BUY" else rate_row["sell_rate"])
+        if rate <= 0:
+            await m.answer("⚠️ Для цього активу курс ще не налаштований адміністратором."); return
+        currency=data.get("amount_currency", "asset")
+        if currency == "uah":
+            amount=(amount/rate).quantize(Decimal("0.000001"),rounding=ROUND_HALF_UP)
         if direction == "BUY":
             available = Decimal(inv["quantity"]) if inv and inv["enabled"] else Decimal("0")
             if available <= 0:
@@ -467,7 +644,6 @@ async def handle_text(m: Message, state: FSMContext):
             if amount > available:
                 await m.answer(t(uid,"not_enough").format(requested=fmt_num(amount),asset=asset,available=fmt_num(available))); return
 
-        rate = Decimal(rate_row["buy_rate"] if direction == "BUY" else rate_row["sell_rate"])
         if rate <= 0:
             await m.answer("⚠️ Для цього активу курс ще не налаштований адміністратором."); return
         total = (amount * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -521,6 +697,24 @@ async def handle_text(m: Message, state: FSMContext):
             await m.answer(t(uid,"reply_fail"))
         await state.clear(); return
 
+    if is_state(current, Flow.nick):
+        nick=txt.strip()
+        if not nick or len(nick)>24 or any(ord(ch)<32 for ch in nick):
+            await m.answer(t(uid,"enter_nick")); return
+        with connect() as c: c.execute("UPDATE users SET nick=? WHERE telegram_id=?",(nick,uid))
+        await state.clear(); await m.answer(t(uid,"nick_saved"),reply_markup=main_kb(uid)); return
+
+    if is_state(current, Flow.admin_badge) and uid in ADMIN_IDS:
+        parts=txt.split()
+        if len(parts)!=2 or not parts[0].isdigit() or parts[1].lower() not in {"on","off","1","0","да","нет"}:
+            await m.answer("Формат: USER_ID on/off"); return
+        target=int(parts[0]); value=1 if parts[1].lower() in {"on","1","да"} else 0
+        with connect() as c:
+            exists=c.execute("SELECT telegram_id FROM users WHERE telegram_id=?",(target,)).fetchone()
+            if not exists: await m.answer("Пользователь ещё не запускал бота."); return
+            c.execute("UPDATE users SET premium_badge=? WHERE telegram_id=?",(value,target))
+        await state.clear(); await m.answer("☑️ Галочка включена." if value else "Галочка снята.",reply_markup=main_kb(uid)); return
+
     if is_state(current, Flow.rate) and uid in ADMIN_IDS:
         try:
             asset,buy,sell = txt.upper().split()
@@ -572,15 +766,38 @@ async def handle_text(m: Message, state: FSMContext):
 
 async def callbacks(cq: CallbackQuery, state: FSMContext):
     uid, data = cq.from_user.id, cq.data
+    if data == "sub:check":
+        if await is_subscribed(cq.bot,uid):
+            await edit_screen(cq.message,t(uid,"welcome")+"\n\n"+t(uid,"demo_notice"),reply_markup=main_kb(uid)); await cq.answer("Подписка подтверждена!")
+        else: await cq.answer("Подписка не найдена. Подпишитесь и проверьте снова.",show_alert=True)
+        return
+    if uid not in ADMIN_IDS and (not await is_subscribed(cq.bot,uid) or setting("maintenance")=="1") and not data.startswith("menu:home"):
+        if setting("maintenance")=="1": await cq.answer(t(uid,"maintenance"),show_alert=True)
+        else: await cq.message.answer(t(uid,"subscription_required"),reply_markup=subscription_keyboard()); await cq.answer()
+        return
     if data.startswith("menu:"):
         action = data.split(":", 1)[1]
         L = LANGS[lang(uid)]
         if action == "home":
             await state.clear()
-            await edit_screen(cq.message, t(uid,"welcome") + "\n\n" + t(uid,"demo_notice"), reply_markup=main_kb(uid))
+            # If this is a notification, replace it with a fresh menu; if it's a menu/photo, edit it.
+            if cq.message.photo:
+                await edit_screen(cq.message, t(uid,"welcome") + "\n\n" + t(uid,"demo_notice"), reply_markup=main_kb(uid))
+            else:
+                try:
+                    await cq.message.delete()
+                except Exception:
+                    pass
+                await show_main_menu(cq.message, uid)
         elif action in {"settings", "language"}:
             await state.clear()
             await edit_screen(cq.message, t(uid,"choose_lang"), reply_markup=ikb([[ ("🇺🇦 Українська","lang:uk"), ("🇷🇺 Русский","lang:ru"), ("🇬🇧 English","lang:en") ], [("⬅️ В меню","menu:home")]]))
+        elif action == "profile":
+            await state.clear(); await edit_screen(cq.message, await profile_text(uid), reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=L.get("edit_nick", "✏️ Изменить ник"), callback_data="profile:nick")],
+                [InlineKeyboardButton(text="📤 Поделиться профилем", url=share_profile_url(uid))],
+                [InlineKeyboardButton(text="⬅️ В меню", callback_data="menu:home")]
+            ]))
         elif action == "buy_sell":
             await state.clear(); await state.set_state(Flow.direction)
             await edit_screen(cq.message, t(uid,"choose_direction"), reply_markup=ikb([[(L["buy"],"dir:BUY"),(L["sell"],"dir:SELL")],[("⬅️ Назад","menu:home")]]))
@@ -592,26 +809,14 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
             with connect() as c: rows = c.execute("SELECT * FROM inventory ORDER BY asset").fetchall()
             body = "📦 <b>P2P CAPITAL · НАЛИЧИЕ</b>\n\n" + "\n\n".join(f"💠 <b>{r['asset']}</b>\n" + (f"🟢 Доступно: <b>{r['quantity']} {r['asset']}</b>" if r["enabled"] and Decimal(r["quantity"]) > 0 else "🔴 Сейчас нет в наличии") for r in rows)
             await edit_screen(cq.message, body, reply_markup=ikb([[ ("⬅️ В меню","menu:home") ]]))
-        elif action == "profile":
-            with connect() as c:
-                turnover = c.execute(
-                    "SELECT asset, amount FROM user_turnover WHERE telegram_id=? ORDER BY asset",
-                    (uid,)
-                ).fetchall()
-            turnover_text = "\n".join(
-                f"• <b>{r['asset']}</b>: {fmt_num(r['amount'])} {r['asset']}" for r in turnover
-            ) or "Пока нет завершённых сделок."
-            await edit_screen(
-                cq.message,
-                f"👤 <b>ВАШ ПРОФИЛЬ</b>\n\n🧾 <b>Оборот:</b>\n{turnover_text}",
-                reply_markup=ikb([[ ("⬅️ В меню", "menu:home") ]])
-            )
         elif action == "my_orders":
             with connect() as c:
                 rows = c.execute("SELECT * FROM orders WHERE telegram_id=? ORDER BY created_at DESC LIMIT 10",(uid,)).fetchall()
-            body = t(uid,"no_orders") if not rows else "📋 <b>ВАШИ ЗАЯВКИ</b>\n\nВыберите заявку, чтобы посмотреть подробности."
+            body = t(uid,"no_orders") if not rows else (
+                "📋 <b>ВАШИ ЗАЯВКИ</b>\n\nВыберите заявку, чтобы посмотреть подробности и статус."
+            )
             buttons = [
-                [(f"📄 #{r['id']} · {r['asset']} · {r['status']}", f"userorder:{r['id']}")]
+                [(f"#{r['id']} · {r['direction']} · {r['amount']} {r['asset']}", f"userorder:{r['id']}")]
                 for r in rows
             ]
             buttons.append([("⬅️ В меню", "menu:home")])
@@ -640,81 +845,17 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
                 [("📋 Заявки", "adm:orders"), ("🎧 Поддержка", "adm:tickets")],
                 [("📊 Курсы", "adm:rates"), ("📦 Остатки", "adm:stock")],
                 [("⚖️ Лимиты", "adm:limits")],
+                [("🛠 Тех работы: ВКЛ/ВЫКЛ", "adm:maintenance"), ("☑️ Галочка", "adm:badge")],
                 [("🔄 Обновить", "menu:admin")],
                 [("⬅️ В главное меню", "menu:home")]
             ]))
         await cq.answer(); return
-    if data.startswith("adminorder:"):
-        if uid not in ADMIN_IDS:
-            await cq.answer(t(uid, "admin_only"), show_alert=True)
-            return
-        order_id = data.split(":", 1)[1]
-        with connect() as c:
-            order = c.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
-        if not order:
-            await cq.answer("Заявка не найдена.", show_alert=True)
-            return
-        detail = (
-            f"📄 <b>ЗАЯВКА #{escape(order_id)}</b>\n\n"
-            f"👤 Пользователь: <code>{order['telegram_id']}</code>\n"
-            f"Направление: <b>{escape(order['direction'])}</b>\n"
-            f"Актив: <b>{escape(order['asset'])}</b>\n"
-            f"Количество: <b>{escape(order['amount'])} {escape(order['asset'])}</b>\n"
-            f"Курс: <b>{escape(order['rate'])} UAH</b>\n"
-            f"Сумма: <b>{escape(order['total_uah'])} UAH</b>\n"
-            f"Статус: <b>{escape(order['status'])}</b>\n"
-            f"Создана: <code>{escape(order['created_at'])}</code>"
-        )
-        buttons = []
-        if order["status"] == "NEW":
-            buttons.append([( "✅ Принять", f"orderaccept:{order_id}"), ("❌ Отклонить", f"orderreject:{order_id}")])
-        elif order["status"] == "ACCEPTED":
-            buttons.append([( "🏁 Выполнено", f"ordercomplete:{order_id}")])
-        buttons.append([( "✉️ Написать пользователю", f"orderreply:{order_id}")])
-        buttons.append([( "⬅️ К списку заявок", "adm:orders")])
-        await edit_screen(cq.message, detail, reply_markup=ikb(buttons))
-        await cq.answer()
-        return
-
-    if data.startswith("userorder:"):
-        order_id = data.split(":", 1)[1]
-        with connect() as c:
-            order = c.execute("SELECT * FROM orders WHERE id=? AND telegram_id=?", (order_id, uid)).fetchone()
-        if not order:
-            await cq.answer("Заявка не найдена.", show_alert=True)
-            return
-        status_labels = {
-            "NEW": "НОВАЯ · ОЖИДАЕТ ОБРАБОТКИ",
-            "ACCEPTED": "ПРИНЯТА · В ПРОЦЕССЕ",
-            "PROCESSING": "В ПРОЦЕССЕ",
-            "COMPLETED": "ВЫПОЛНЕНА",
-            "REJECTED": "ОТКЛОНЕНА",
-            "CANCELLED": "ОТМЕНЕНА",
-        }
-        detail = (
-            f"📄 <b>ВАША ЗАЯВКА #{escape(order_id)}</b>\n\n"
-            f"Направление: <b>{escape(order['direction'])}</b>\n"
-            f"Актив: <b>{escape(order['asset'])}</b>\n"
-            f"Количество: <b>{escape(order['amount'])} {escape(order['asset'])}</b>\n"
-            f"Сумма: <b>{escape(order['total_uah'])} UAH</b>\n"
-            f"Статус: <b>{status_labels.get(order['status'], order['status'])}</b>"
-        )
-        buttons = []
-        if order["status"] == "NEW":
-            buttons.append([( "✖️ Отменить заявку", f"usercancel:{order_id}")])
-        buttons.append([( "⬅️ К моим заявкам", "menu:my_orders")])
-        await edit_screen(cq.message, detail, reply_markup=ikb(buttons))
-        await cq.answer()
-        return
-
     if data == "notice:close":
         try:
-            await cq.message.edit_text("Уведомление закрыто.", reply_markup=None)
+            await cq.message.delete()
         except Exception:
-            try:
-                await cq.message.delete()
-            except Exception:
-                pass
+            pass
+        await show_main_menu(cq.message, uid)
         await cq.answer("Закрыто.")
         return
     if data == "support:close":
@@ -750,12 +891,27 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
                 await cq.answer(); return
         await state.update_data(asset=asset)
         await state.set_state(Flow.amount)
-        await edit_screen(cq.message, t(uid,"amount").format(asset=asset), reply_markup=ikb([[ ("⬅️ В меню","menu:home") ]]))
+        with connect() as c: rr=c.execute("SELECT * FROM rates WHERE asset=?",(asset,)).fetchone()
+        rate=rr["buy_rate"] if data_state.get("direction")=="BUY" else rr["sell_rate"]
+        await edit_screen(cq.message, f"📊 Текущий курс: <b>1 {asset} = {rate} UAH</b>\n\nВыберите, в какой валюте указать сумму:", reply_markup=ikb([[ (f"{asset}","amountcurrency:asset"),("🇺🇦 UAH","amountcurrency:uah") ],[("⬅️ В меню","menu:home")]]))
         await cq.answer(); return
+    if data.startswith("amountcurrency:"):
+        currency=data.split(":",1)[1]
+        await state.update_data(amount_currency=currency)
+        d=await state.get_data(); asset=d["asset"]; direction=d["direction"]
+        with connect() as c: rr=c.execute("SELECT * FROM rates WHERE asset=?",(asset,)).fetchone()
+        rate=Decimal(rr["buy_rate"] if direction=="BUY" else rr["sell_rate"])
+        unit=asset if currency=="asset" else "UAH"
+        prompt=f"✍️ Введите сумму в <b>{unit}</b>.\n\nКурс сейчас: <b>1 {asset} = {fmt_num(rate)} UAH</b>\n"
+        await edit_screen(cq.message,prompt,reply_markup=ikb([[ ("⬅️ В меню","menu:home")]])); await cq.answer(); return
+    if data.startswith("profile:"):
+        if data=="profile:nick":
+            await state.set_state(Flow.nick); await cq.message.answer(t(uid,"enter_nick")); await cq.answer(); return
     if data == "order:cancel":
         await state.clear()
-        await edit_screen(cq.message, t(uid,"cancel"), reply_markup=main_kb(uid))
-        await cq.answer(); return
+        # Replace the confirmation screen with the main menu (no extra message).
+        await edit_screen(cq.message, t(uid,"welcome") + "\n\n" + t(uid,"demo_notice"), reply_markup=main_kb(uid))
+        await cq.answer(t(uid, "cancel")); return
     if data == "order:confirm":
         d = await state.get_data()
         if not d or "asset" not in d:
@@ -791,7 +947,9 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
             cq.bot,
             admin_text,
             reply_markup=ikb([
-                [("📄 Открыть заявку", f"adminorder:{order_id}")]
+                [("✅ Принять", f"orderaccept:{order_id}"),
+                 ("❌ Отклонить", f"orderreject:{order_id}")],
+                [("✉️ Написать пользователю", f"orderreply:{order_id}")]
             ])
         )
         await state.clear()
@@ -815,28 +973,102 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
             await cq.answer("Заявку нельзя отменить: возможно, она уже обработана.", show_alert=True)
             return
         await cq.answer("Заявка отменена.")
-        await cq.bot.send_message(
-            uid,
-            f"✖️ <b>Ваша заявка #{escape(order_id)} отменена.</b>\n\n"
-            f"Направление: <b>{escape(order['direction'])}</b>\n"
-            f"Актив: <b>{escape(order['amount'])} {escape(order['asset'])}</b>\n"
-            f"Сумма: <b>{escape(order['total_uah'])} UAH</b>\n"
-            "Статус: <b>ОТМЕНЕНА</b>",
-            reply_markup=ikb([[("✖️ Закрыть", "notice:close")],
-                              [("🏠 В меню", "menu:home")]])
+        with connect() as c:
+            remaining = c.execute("SELECT * FROM orders WHERE telegram_id=? ORDER BY created_at DESC LIMIT 10", (uid,)).fetchall()
+        body = (
+            "📋 <b>ВАШИ ЗАЯВКИ</b>\\n\\nВыберите заявку, чтобы посмотреть подробности и статус."
+            if remaining else t(uid, "no_orders")
         )
-        try:
-            await cq.message.edit_text(
-                (cq.message.text or "📋 <b>ВАШИ ЗАЯВКИ</b>") +
-                f"\n\n✖️ Заявка #{escape(order_id)} отменена.",
-                reply_markup=ikb([[("⬅️ В меню", "menu:home")]])
-            )
-        except Exception:
-            pass
+        buttons = [
+            [(f"#{r['id']} · {r['direction']} · {r['amount']} {r['asset']}", f"userorder:{r['id']}")]
+            for r in remaining
+        ]
+        buttons.append([("⬅️ В меню", "menu:home")])
+        await edit_screen(cq.message, body, reply_markup=ikb(buttons))
         await notify_admins(
             cq.bot,
             f"✖️ <b>ПОЛЬЗОВАТЕЛЬ ОТМЕНИЛ ЗАЯВКУ #{escape(order_id)}</b>\nID: <code>{uid}</code>"
         )
+        return
+
+    if data.startswith("userorder:"):
+        order_id = data.split(":", 1)[1]
+        with connect() as c:
+            order = c.execute("SELECT * FROM orders WHERE id=? AND telegram_id=?", (order_id, uid)).fetchone()
+        if not order:
+            await cq.answer("Заявка не найдена.", show_alert=True)
+            return
+        buttons = []
+        if order["status"] == "NEW":
+            buttons.append([(f"✖️ Отменить заявку #{order_id}", f"usercancel:{order_id}")])
+        buttons.extend([[("⬅️ К списку заявок", "menu:my_orders")], [("🏠 В меню", "menu:home")]])
+        await edit_screen(cq.message, user_order_card(order), reply_markup=ikb(buttons))
+        await cq.answer()
+        return
+
+    if data.startswith("admorder:"):
+        if uid not in ADMIN_IDS:
+            await cq.answer(t(uid, "admin_only"), show_alert=True)
+            return
+        order_id = data.split(":", 1)[1]
+        order = get_order(order_id)
+        if not order:
+            await cq.answer("Заявка не найдена.", show_alert=True)
+            return
+        direction = "Покупка" if order["direction"] == "BUY" else "Продажа"
+        card = (
+            f"📋 <b>ЗАЯВКА #{escape(order_id)}</b>\\n\\n"
+            f"Пользователь: <code>{order['telegram_id']}</code>\\n"
+            f"Направление: <b>{direction}</b>\\n"
+            f"Актив: <b>{order['asset']}</b>\\n"
+            f"Количество: <b>{fmt_num(order['amount'])} {order['asset']}</b>\\n"
+            f"Сумма: <b>{fmt_num(order['total_uah'])} UAH</b>\\n"
+            f"Статус: <b>{order_status_label(order['status'])}</b>"
+        )
+        buttons = []
+        if order["status"] == "NEW":
+            buttons.append([("✅ Принять", f"orderaccept:{order_id}"), ("❌ Отклонить", f"orderreject:{order_id}")])
+        elif order["status"] in {"ACCEPTED", "PROCESSING"}:
+            buttons.append([("✅ Выполнено", f"ordercomplete:{order_id}")])
+        if order["status"] not in {"COMPLETED", "REJECTED", "CANCELLED"}:
+            buttons.append([("✉️ Написать пользователю", f"orderreply:{order_id}")])
+        buttons.extend([[("⬅️ К списку заявок", "adm:orders")], [("⬅️ В админ-панель", "menu:admin")]])
+        await edit_screen(cq.message, card, reply_markup=ikb(buttons))
+        await cq.answer()
+        return
+
+    if data.startswith("ordercomplete:"):
+        if uid not in ADMIN_IDS:
+            await cq.answer(t(uid, "admin_only"), show_alert=True)
+            return
+        order_id = data.split(":", 1)[1]
+        order, result = complete_order(order_id)
+        if result == "NOT_FOUND":
+            await cq.answer("Заявка не найдена.", show_alert=True)
+            return
+        if result == "BAD_STATUS":
+            await cq.answer("Заявка уже завершена или ещё не принята.", show_alert=True)
+            return
+        if result == "NOT_ENOUGH_STOCK":
+            await cq.answer("Недостаточно криптовалюты в наличии. Обновите остаток.", show_alert=True)
+            return
+        try:
+            await cq.bot.send_message(
+                order["telegram_id"],
+                f"✅ <b>Заявка #{escape(order_id)} выполнена.</b>\\n\\n"
+                f"Актив: <b>{order['asset']}</b>\\n"
+                f"Количество: <b>{fmt_num(order['amount'])} {order['asset']}</b>\\n"
+                f"Сумма: <b>{fmt_num(order['total_uah'])} UAH</b>",
+                reply_markup=ikb([[("📋 Мои заявки", "menu:my_orders")], [("🏠 В меню", "menu:home")]])
+            )
+        except Exception:
+            log.exception("Could not notify user about completed order")
+        await edit_screen(
+            cq.message,
+            f"✅ <b>Заявка #{escape(order_id)} выполнена.</b>\\nОстаток {order['asset']} обновлён.",
+            reply_markup=ikb([[("⬅️ К списку заявок", "adm:orders")], [("⬅️ В админ-панель", "menu:admin")]])
+        )
+        await cq.answer("Сделка закрыта.")
         return
 
     if data.startswith("orderaccept:") or data.startswith("orderreject:"):
@@ -889,79 +1121,26 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
             )
         except Exception:
             log.exception("Could not notify user about order decision")
-        try:
-            if new_status == "ACCEPTED":
-                await edit_screen(
-                    cq.message,
-                    f"✅ <b>Заявка #{escape(order_id)} принята.</b>\n\nПосле завершения сделки нажмите «Выполнено».",
-                    reply_markup=ikb([
-                        [("🏁 Выполнено", f"ordercomplete:{order_id}")],
-                        [("✉️ Написать пользователю", f"orderreply:{order_id}")],
-                        [("⬅️ К заявкам", "adm:orders")]
-                    ])
-                )
-            else:
-                await cq.message.edit_reply_markup(reply_markup=None)
-        except Exception:
-            pass
-        await cq.answer("Заявка принята." if new_status == "ACCEPTED" else "Заявка отклонена.")
-        return
-
-    if data.startswith("ordercomplete:"):
-        if uid not in ADMIN_IDS:
-            await cq.answer(t(uid, "admin_only"), show_alert=True)
-            return
-        order_id = data.split(":", 1)[1]
-        with connect() as c:
-            order = c.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
-            if not order:
-                await cq.answer("Заявка не найдена.", show_alert=True)
-                return
-            if order["status"] != "ACCEPTED":
-                await cq.answer("Завершить можно только принятую заявку.", show_alert=True)
-                return
-            amount = Decimal(order["amount"])
-            inv = c.execute("SELECT * FROM inventory WHERE asset=?", (order["asset"],)).fetchone()
-            available = Decimal(inv["quantity"]) if inv else Decimal("0")
-            # BUY: crypto leaves inventory; SELL: crypto received from the client is added.
-            if order["direction"] == "BUY":
-                if not inv or available < amount:
-                    await cq.answer(f"Недостаточно {order['asset']} в наличии для завершения сделки.", show_alert=True)
-                    return
-                new_stock = available - amount
-            else:
-                new_stock = available + amount
-            c.execute(
-                "UPDATE inventory SET quantity=?, enabled=?, updated_at=? WHERE asset=?",
-                (str(new_stock), int(new_stock > 0), now(), order["asset"])
-            )
-            current = c.execute(
-                "SELECT amount FROM user_turnover WHERE telegram_id=? AND asset=?",
-                (order["telegram_id"], order["asset"])
-            ).fetchone()
-            new_turnover = Decimal(current["amount"]) + amount if current else amount
-            c.execute(
-                "INSERT INTO user_turnover(telegram_id,asset,amount) VALUES(?,?,?) "
-                "ON CONFLICT(telegram_id,asset) DO UPDATE SET amount=excluded.amount",
-                (order["telegram_id"], order["asset"], str(new_turnover))
-            )
-            c.execute("UPDATE orders SET status='COMPLETED' WHERE id=? AND status='ACCEPTED'", (order_id,))
-        try:
-            await cq.bot.send_message(
-                order["telegram_id"],
-                f"🏁 <b>Ваша заявка #{escape(order_id)} выполнена!</b>\n\n"
-                f"Количество: <b>{escape(order['amount'])} {escape(order['asset'])}</b>\n"
-                f"Сумма: <b>{escape(order['total_uah'])} UAH</b>\nОборот обновлён в вашем профиле.",
-                reply_markup=ikb([[ ("👤 Открыть профиль", "menu:profile") ], [ ("📋 Мои заявки", "menu:my_orders") ]])
-            )
-        except Exception:
-            log.exception("Could not notify user about completed order")
-        await edit_screen(
-            cq.message,
-            f"🏁 <b>Заявка #{escape(order_id)} выполнена.</b>\nОстаток {escape(order['asset'])}: <b>{fmt_num(new_stock)} {escape(order['asset'])}</b>",
-            reply_markup=ikb([[ ("⬅️ К заявкам", "adm:orders") ], [ ("⬅️ В админ-панель", "menu:admin") ]])
+        refreshed = get_order(order_id)
+        direction = "Покупка" if refreshed["direction"] == "BUY" else "Продажа"
+        card = (
+            f"📋 <b>ЗАЯВКА #{escape(order_id)}</b>\\n\\n"
+            f"Пользователь: <code>{refreshed['telegram_id']}</code>\\n"
+            f"Направление: <b>{direction}</b>\\n"
+            f"Актив: <b>{refreshed['asset']}</b>\\n"
+            f"Количество: <b>{fmt_num(refreshed['amount'])} {refreshed['asset']}</b>\\n"
+            f"Сумма: <b>{fmt_num(refreshed['total_uah'])} UAH</b>\\n"
+            f"Статус: <b>{order_status_label(refreshed['status'])}</b>"
         )
-        await cq.answer("Сделка закрыта, остаток и оборот обновлены.")
+        admin_buttons = []
+        if new_status == "ACCEPTED":
+            admin_buttons.extend([
+                [("✅ Выполнено", f"ordercomplete:{order_id}")],
+                [("✉️ Написать пользователю", f"orderreply:{order_id}")]
+            ])
+        admin_buttons.extend([[("⬅️ К списку заявок", "adm:orders")], [("⬅️ В админ-панель", "menu:admin")]])
+        await edit_screen(cq.message, card, reply_markup=ikb(admin_buttons))
+        await cq.answer("Заявка принята." if new_status == "ACCEPTED" else "Заявка отклонена.")
         return
 
     if data.startswith("orderreply:"):
@@ -998,7 +1177,13 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
         if uid not in ADMIN_IDS:
             await cq.answer(t(uid,"admin_only"),show_alert=True); return
         action = data.split(":")[1]
-        if action == "tickets":
+        if action == "maintenance":
+            value="0" if setting("maintenance")=="1" else "1"; set_setting("maintenance",value)
+            await broadcast_maintenance(cq.bot, value == "1")
+            await edit_screen(cq.message,"🛠 Технические работы: <b>"+("ВКЛЮЧЕНЫ" if value=="1" else "ВЫКЛЮЧЕНЫ")+"</b>",reply_markup=ikb([[ ("🔄 Переключить","adm:maintenance") ],[("⬅️ В админ-панель","menu:admin")]])); await cq.answer(); return
+        elif action == "badge":
+            await state.set_state(Flow.admin_badge); await edit_screen(cq.message,"Введите: <code>USER_ID on</code> или <code>USER_ID off</code> для выдачи/снятия галочки.",reply_markup=ikb([[ ("⬅️ В админ-панель","menu:admin")]])); await cq.answer(); return
+        elif action == "tickets":
             with connect() as c:
                 rows = c.execute("SELECT id,telegram_id,message,status,created_at FROM tickets ORDER BY created_at DESC LIMIT 15").fetchall()
             body = "🎧 <b>ОБРАЩЕНИЯ В ПОДДЕРЖКУ</b>\n\n" + ("\n\n".join(
@@ -1008,23 +1193,13 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
         elif action == "orders":
             with connect() as c:
                 rows = c.execute("SELECT * FROM orders ORDER BY created_at DESC LIMIT 15").fetchall()
-            body = "\n\n".join(
-                f"#{r['id']} · user <code>{r['telegram_id']}</code> · <b>{r['status']}</b>"
-                for r in rows
-            ) or t(uid, "empty_orders")
+            body = "📋 <b>ЗАЯВКИ</b>\\n\\nВыберите заявку для управления." if rows else t(uid, "empty_orders")
             buttons = [
-                [(f"📄 Открыть заявку #{r['id']} · {r['status']}", f"adminorder:{r['id']}")]
+                [(f"#{r['id']} · {r['direction']} · {r['amount']} {r['asset']} · {r['status']}", f"admorder:{r['id']}")]
                 for r in rows
             ]
-            buttons.extend([
-                [("⬅️ В админ-панель", "menu:admin")],
-                [("🏠 В главное меню", "menu:home")]
-            ])
-            await edit_screen(
-                cq.message,
-                "📋 <b>ПОСЛЕДНИЕ ЗАЯВКИ</b>\n\n" + body,
-                reply_markup=ikb(buttons)
-            )
+            buttons.extend([[("⬅️ В админ-панель", "menu:admin")], [("🏠 В главное меню", "menu:home")]])
+            await edit_screen(cq.message, body, reply_markup=ikb(buttons))
         elif action == "rates":
             await state.set_state(Flow.rate); await edit_screen(cq.message, t(uid,"enter_rate"), reply_markup=ikb([[ ("⬅️ В админ-панель","menu:admin") ], [("🏠 В главное меню","menu:home")]]))
         elif action == "stock":
@@ -1065,12 +1240,29 @@ async def admin_status(m: Message):
     if len(parts) != 3:
         await m.answer(t(m.from_user.id,"status_help")); return
     order_id, status = parts[1], parts[2].upper()
-    allowed = {"NEW","ACCEPTED","PROCESSING","CANCELLED","REJECTED"}
-    if status == "COMPLETED":
-        await m.answer("Для закрытия сделки используйте кнопку «Выполнено» в карточке заявки.")
-        return
+    allowed = {"NEW","ACCEPTED","PROCESSING","COMPLETED","CANCELLED","REJECTED"}
     if status not in allowed:
         await m.answer(t(m.from_user.id,"status_help")); return
+    if status == "COMPLETED":
+        order, result = complete_order(order_id)
+        if result == "NOT_FOUND":
+            await m.answer("Заявка не найдена."); return
+        if result == "NOT_ENOUGH_STOCK":
+            await m.answer("Недостаточно криптовалюты в наличии для завершения покупки."); return
+        if result != "OK":
+            await m.answer("Завершить можно только принятую заявку."); return
+        await m.answer(t(m.from_user.id,"status_updated").format(id=order_id,status=status))
+        try:
+            await m.bot.send_message(
+                order["telegram_id"],
+                f"✅ <b>Заявка #{escape(order_id)} выполнена.</b>\\n"
+                f"Актив: <b>{order['asset']}</b> · Количество: <b>{fmt_num(order['amount'])} {order['asset']}</b>",
+                reply_markup=ikb([[("📋 Мои заявки", "menu:my_orders")]])
+            )
+        except Exception:
+            log.exception("Could not notify user about completed order")
+        return
+
     with connect() as c:
         row = c.execute("SELECT telegram_id FROM orders WHERE id=?",(order_id,)).fetchone()
         if not row:
@@ -1084,7 +1276,11 @@ async def admin_status(m: Message):
 
 async def cancel_command(m: Message, state: FSMContext):
     await state.clear()
-    await m.answer("Действие отменено.", reply_markup=main_kb(m.from_user.id))
+    try:
+        await m.delete()
+    except Exception:
+        pass
+    await show_main_menu(m, m.from_user.id)
 async def health_check(request):
     return web.Response(text="P2P Capital Bot is running!")
 
@@ -1113,6 +1309,8 @@ async def main():
         TOKEN,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML)
     )
+    global BOT_USERNAME
+    BOT_USERNAME = (await bot.get_me()).username or ""
 
     dp = Dispatcher()
 
@@ -1136,4 +1334,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
