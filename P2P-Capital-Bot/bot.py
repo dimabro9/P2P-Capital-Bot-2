@@ -362,11 +362,11 @@ def complete_order(order_id: str):
 def user_order_card(order):
     direction = "Покупка" if order["direction"] == "BUY" else "Продажа"
     return (
-        f"📋 <b>ЗАЯВКА #{escape(order['id'])}</b>\\n\\n"
-        f"Направление: <b>{direction}</b>\\n"
-        f"Актив: <b>{escape(order['asset'])}</b>\\n"
-        f"Количество: <b>{fmt_num(order['amount'])} {escape(order['asset'])}</b>\\n"
-        f"Сумма: <b>{fmt_num(order['total_uah'])} UAH</b>\\n"
+        f"📋 <b>ЗАЯВКА #{escape(order['id'])}</b>\n\n"
+        f"Направление: <b>{direction}</b>\n"
+        f"Актив: <b>{escape(order['asset'])}</b>\n"
+        f"Количество: <b>{fmt_num(order['amount'])} {escape(order['asset'])}</b>\n"
+        f"Сумма: <b>{fmt_num(order['total_uah'])} UAH</b>\n"
         f"Статус: <b>{order_status_label(order['status'])}</b>"
     )
 
@@ -976,7 +976,7 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
         with connect() as c:
             remaining = c.execute("SELECT * FROM orders WHERE telegram_id=? ORDER BY created_at DESC LIMIT 10", (uid,)).fetchall()
         body = (
-            "📋 <b>ВАШИ ЗАЯВКИ</b>\\n\\nВыберите заявку, чтобы посмотреть подробности и статус."
+            "📋 <b>ВАШИ ЗАЯВКИ</b>\n\nВыберите заявку, чтобы посмотреть подробности и статус."
             if remaining else t(uid, "no_orders")
         )
         buttons = [
@@ -1017,12 +1017,12 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
             return
         direction = "Покупка" if order["direction"] == "BUY" else "Продажа"
         card = (
-            f"📋 <b>ЗАЯВКА #{escape(order_id)}</b>\\n\\n"
-            f"Пользователь: <code>{order['telegram_id']}</code>\\n"
-            f"Направление: <b>{direction}</b>\\n"
-            f"Актив: <b>{order['asset']}</b>\\n"
-            f"Количество: <b>{fmt_num(order['amount'])} {order['asset']}</b>\\n"
-            f"Сумма: <b>{fmt_num(order['total_uah'])} UAH</b>\\n"
+            f"📋 <b>ЗАЯВКА #{escape(order_id)}</b>\n\n"
+            f"Пользователь: <code>{order['telegram_id']}</code>\n"
+            f"Направление: <b>{direction}</b>\n"
+            f"Актив: <b>{order['asset']}</b>\n"
+            f"Количество: <b>{fmt_num(order['amount'])} {order['asset']}</b>\n"
+            f"Сумма: <b>{fmt_num(order['total_uah'])} UAH</b>\n"
             f"Статус: <b>{order_status_label(order['status'])}</b>"
         )
         buttons = []
@@ -1055,9 +1055,9 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
         try:
             await cq.bot.send_message(
                 order["telegram_id"],
-                f"✅ <b>Заявка #{escape(order_id)} выполнена.</b>\\n\\n"
-                f"Актив: <b>{order['asset']}</b>\\n"
-                f"Количество: <b>{fmt_num(order['amount'])} {order['asset']}</b>\\n"
+                f"✅ <b>Заявка #{escape(order_id)} выполнена.</b>\n\n"
+                f"Актив: <b>{order['asset']}</b>\n"
+                f"Количество: <b>{fmt_num(order['amount'])} {order['asset']}</b>\n"
                 f"Сумма: <b>{fmt_num(order['total_uah'])} UAH</b>",
                 reply_markup=ikb([[("📋 Мои заявки", "menu:my_orders")], [("🏠 В меню", "menu:home")]])
             )
@@ -1065,7 +1065,7 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
             log.exception("Could not notify user about completed order")
         await edit_screen(
             cq.message,
-            f"✅ <b>Заявка #{escape(order_id)} выполнена.</b>\\nОстаток {order['asset']} обновлён.",
+            f"✅ <b>Заявка #{escape(order_id)} выполнена.</b>\nОстаток {order['asset']} обновлён.",
             reply_markup=ikb([[("⬅️ К списку заявок", "adm:orders")], [("⬅️ В админ-панель", "menu:admin")]])
         )
         await cq.answer("Сделка закрыта.")
@@ -1124,12 +1124,12 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
         refreshed = get_order(order_id)
         direction = "Покупка" if refreshed["direction"] == "BUY" else "Продажа"
         card = (
-            f"📋 <b>ЗАЯВКА #{escape(order_id)}</b>\\n\\n"
-            f"Пользователь: <code>{refreshed['telegram_id']}</code>\\n"
-            f"Направление: <b>{direction}</b>\\n"
-            f"Актив: <b>{refreshed['asset']}</b>\\n"
-            f"Количество: <b>{fmt_num(refreshed['amount'])} {refreshed['asset']}</b>\\n"
-            f"Сумма: <b>{fmt_num(refreshed['total_uah'])} UAH</b>\\n"
+            f"📋 <b>ЗАЯВКА #{escape(order_id)}</b>\n\n"
+            f"Пользователь: <code>{refreshed['telegram_id']}</code>\n"
+            f"Направление: <b>{direction}</b>\n"
+            f"Актив: <b>{refreshed['asset']}</b>\n"
+            f"Количество: <b>{fmt_num(refreshed['amount'])} {refreshed['asset']}</b>\n"
+            f"Сумма: <b>{fmt_num(refreshed['total_uah'])} UAH</b>\n"
             f"Статус: <b>{order_status_label(refreshed['status'])}</b>"
         )
         admin_buttons = []
@@ -1193,7 +1193,7 @@ async def callbacks(cq: CallbackQuery, state: FSMContext):
         elif action == "orders":
             with connect() as c:
                 rows = c.execute("SELECT * FROM orders ORDER BY created_at DESC LIMIT 15").fetchall()
-            body = "📋 <b>ЗАЯВКИ</b>\\n\\nВыберите заявку для управления." if rows else t(uid, "empty_orders")
+            body = "📋 <b>ЗАЯВКИ</b>\n\nВыберите заявку для управления." if rows else t(uid, "empty_orders")
             buttons = [
                 [(f"#{r['id']} · {r['direction']} · {r['amount']} {r['asset']} · {r['status']}", f"admorder:{r['id']}")]
                 for r in rows
@@ -1255,7 +1255,7 @@ async def admin_status(m: Message):
         try:
             await m.bot.send_message(
                 order["telegram_id"],
-                f"✅ <b>Заявка #{escape(order_id)} выполнена.</b>\\n"
+                f"✅ <b>Заявка #{escape(order_id)} выполнена.</b>\n"
                 f"Актив: <b>{order['asset']}</b> · Количество: <b>{fmt_num(order['amount'])} {order['asset']}</b>",
                 reply_markup=ikb([[("📋 Мои заявки", "menu:my_orders")]])
             )
